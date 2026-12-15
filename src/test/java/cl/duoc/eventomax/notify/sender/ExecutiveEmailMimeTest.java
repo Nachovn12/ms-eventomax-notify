@@ -116,6 +116,46 @@ class ExecutiveEmailMimeTest {
         }
         assertThat(capture.message).isNull();
     }
+
+    @Test void exportsEnterpriseVisualReferencePreviewsWithoutOperationalSideEffects() throws Exception {
+        Path previewDir = Path.of("target", "enterprise-email-preview");
+        Files.createDirectories(previewDir);
+        try (var stream = new ClassPathResource("branding/eventomax-logo-email.png").getInputStream()) {
+            Files.copy(stream, previewDir.resolve("eventomax-logo-email.png"), StandardCopyOption.REPLACE_EXISTING);
+        }
+        var renderer = new cl.duoc.eventomax.notify.email.presentation.EmailTemplateRenderer();
+        var refCases = Map.of(
+                "confirmado-ref15", new EmailProductionStatusPayload(15L, "synthetic-org", "organizer@example.invalid",
+                        "Encuentro Regional de Innovación y Sostenibilidad Biobío 2026", "CONFIRMADO",
+                        "2026-12-22T09:00:00", "Centro de Eventos SurActivo, Hualpén, Región del Biobío"),
+                "en-montaje-ref15", new EmailProductionStatusPayload(15L, "synthetic-org", "organizer@example.invalid",
+                        "Encuentro Regional de Innovación y Sostenibilidad Biobío 2026", "EN_MONTAJE",
+                        "2026-12-22T09:00:00", "Centro de Eventos SurActivo, Hualpén, Región del Biobío"),
+                "cerrado-ref15", new EmailProductionStatusPayload(15L, "synthetic-org", "organizer@example.invalid",
+                        "Encuentro Regional de Innovación y Sostenibilidad Biobío 2026", "CERRADO",
+                        "2026-12-22T09:00:00", "Centro de Eventos SurActivo, Hualpén, Región del Biobío"),
+                "actualizacion-invierno", new EmailProductionStatusPayload(15L, "synthetic-org", "organizer@example.invalid",
+                        "Encuentro Regional de Innovación y Sostenibilidad Biobío 2026", "ACTUALIZADO",
+                        "2026-07-15T18:30:00", "Centro de Eventos SurActivo, Hualpén, Región del Biobío"),
+                "stress-long-and-missing", new EmailProductionStatusPayload(15L, "synthetic-org", "organizer@example.invalid",
+                        "Cumbre Internacional Extraordinaria de Infraestructura Audiovisual, Producción Escénica y Sostenibilidad Operativa del Sur de Chile 2026 — Edición Corporativa Extendida",
+                        "CONFIRMADO", null, null)
+        );
+        for (var entry : refCases.entrySet()) {
+            var p = entry.getValue();
+            boolean closed = "CERRADO".equals(p.status());
+            var rendered = renderer.render(cl.duoc.eventomax.notify.email.presentation.EmailPresentationModel.from(
+                    p, closed, true, Optional.empty()));
+            Files.writeString(previewDir.resolve(entry.getKey() + ".html"),
+                    rendered.html().replace("cid:eventomax-logo", "eventomax-logo-email.png"), StandardCharsets.UTF_8);
+            Files.writeString(previewDir.resolve(entry.getKey() + ".txt"), rendered.plain(), StandardCharsets.UTF_8);
+        }
+        // Blocked-logo fallback preview (simulating email client blocking inline images)
+        var blockedModel = cl.duoc.eventomax.notify.email.presentation.EmailPresentationModel.from(
+                refCases.get("confirmado-ref15"), false, false, Optional.empty());
+        Files.writeString(previewDir.resolve("confirmado-logo-blocked.html"),
+                renderer.render(blockedModel).html(), StandardCharsets.UTF_8);
+    }
     static void collect(Part part,List<Part> parts) throws Exception {
         parts.add(part);if(part.getContent() instanceof Multipart multi)
             for(int i=0;i<multi.getCount();i++) collect(multi.getBodyPart(i),parts);

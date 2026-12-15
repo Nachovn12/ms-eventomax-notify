@@ -86,6 +86,7 @@ eventomax:
     mail:
       from: ${NOTIFY_MAIL_FROM:no-reply@eventomax.cl}
       from-name: ${NOTIFY_MAIL_FROM_NAME:EventoMax Notificaciones}
+      allowed-recipients: ${NOTIFY_MAIL_ALLOWED_RECIPIENTS:}
       portal-url: ${NOTIFY_PORTAL_URL:}
       portal-allowed-hosts: ${NOTIFY_PORTAL_ALLOWED_HOSTS:}
       # Enable only after documented authentication/ownership E2E approval.

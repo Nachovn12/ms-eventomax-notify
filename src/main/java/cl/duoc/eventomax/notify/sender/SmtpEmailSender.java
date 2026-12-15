@@ -39,6 +39,8 @@ public class SmtpEmailSender implements EmailSender, ClosureEmailTransport {
     private final String fromEmail;
     private final String fromName;
 
+    @Value("${eventomax.notify.mail.allowed-recipients:}")
+    private String allowedRecipients = "";
     @Value("${eventomax.notify.mail.portal-url:}")
     private String portalUrl = "";
     @Value("${eventomax.notify.mail.portal-allowed-hosts:}")
@@ -95,6 +97,23 @@ public class SmtpEmailSender implements EmailSender, ClosureEmailTransport {
         if ("CERRADO".equals(normalizeStatus(payload.status()))) {
             throw new IllegalStateException("DURABLE_CLOSURE_REQUIRED");
         }
+        if (!isRecipientAllowed(recipient)) {
+            log.warn("[EMAIL_DELIVERY_BLOCKED_POLICY] Producción #{}: Destinatario bloqueado por lista blanca temporal de transporte.",
+                    payload.productionId());
+            try {
+                auditRepository.save(new NotificationDeliveryAudit(
+                        payload.productionId(),
+                        eventId,
+                        "EMAIL",
+                        maskRecipient(recipient),
+                        "BLOCKED_RECIPIENT_POLICY",
+                        "Destinatario no autorizado por política temporal de transporte"
+                ));
+            } catch (Exception e) {
+                log.error("Error guardando auditoría de bloqueo por política para productionId={}", payload.productionId());
+            }
+            throw new IllegalStateException("RECIPIENT_NOT_ALLOWED_BY_POLICY");
+        }
         try {
             validateHeaders(fromEmail, fromName, recipient, traceId, eventId);
             var logoResource = logoResource();
@@ -121,7 +140,7 @@ public class SmtpEmailSender implements EmailSender, ClosureEmailTransport {
             mailSender.send(message);
 
             log.info("[SMTP_ACCEPTED] Correo despachado y aceptado por el servidor SMTP: recipient='{}', productionId={}, status='{}', traceId='{}'",
-                    recipient, payload.productionId(), payload.status(), traceId);
+                    maskRecipient(recipient), payload.productionId(), payload.status(), traceId);
 
             auditRepository.save(new NotificationDeliveryAudit(
                     payload.productionId(),
@@ -164,6 +183,10 @@ public class SmtpEmailSender implements EmailSender, ClosureEmailTransport {
         var p = envelope.payload();
         if (!"CERRADO".equals(normalizeStatus(p.status())) || !RecipientCheck.valid(p.recipientEmail())) {
             throw new ClosurePreflightException("NO_AUTHORIZED_CLOSURE_CONTACT");
+        }
+        if (!isRecipientAllowed(p.recipientEmail())) {
+            log.warn("CLOSURE_BLOCKED_RECIPIENT_POLICY productionId={}, deliveryId={}", p.productionId(), deliveryId);
+            throw new ClosurePreflightException("RECIPIENT_NOT_ALLOWED_BY_POLICY");
         }
         try { ClosurePdf.verify(pdf, p.productionId(), documentId, sha256, pdf.length, closureMaxPdfBytes); }
         catch (RuntimeException ex) { throw new ClosurePreflightException("INVALID_CLOSURE_ATTACHMENT"); }
@@ -213,5 +236,34 @@ public class SmtpEmailSender implements EmailSender, ClosureEmailTransport {
 
     private String normalizeStatus(String rawStatus) {
         return rawStatus == null ? "" : rawStatus.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private boolean isRecipientAllowed(String recipient) {
+        if (allowedRecipients == null || allowedRecipients.isBlank()) {
+            return true;
+        }
+        if (recipient == null || recipient.isBlank()) {
+            return false;
+        }
+        String normalizedTarget = recipient.trim().toLowerCase(Locale.ROOT);
+        for (String entry : allowedRecipients.split(",")) {
+            String candidate = entry.trim().toLowerCase(Locale.ROOT);
+            if (!candidate.isEmpty() && candidate.equals(normalizedTarget)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String maskRecipient(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "[redacted]";
+        }
+        String trimmed = raw.trim();
+        int at = trimmed.indexOf('@');
+        if (at <= 1 || at >= trimmed.length() - 1) {
+            return "[redacted]";
+        }
+        return trimmed.charAt(0) + "***" + trimmed.substring(at);
     }
 }

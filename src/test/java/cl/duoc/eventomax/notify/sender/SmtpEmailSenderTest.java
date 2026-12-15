@@ -82,10 +82,10 @@ class SmtpEmailSenderTest {
                 .isEqualTo("EventoMax · Montaje iniciado · Producción #12");
 
         ExtractedParts parts = extractParts(mime.getContent());
-        assertThat(parts.html).contains("cid:eventomax-logo", "Producción #12", "El montaje está en curso", "zona no informada")
-                .doesNotContain("Ticket Operativo", "view-ticket", "href=", "Trace:", "org-duoc-demo-38057");
-        assertThat(parts.plain).contains("El montaje está en curso", "acceso habitual")
-                .doesNotContain("http", "ee530d97", "org-duoc");
+        assertThat(parts.html).contains("cid:eventomax-logo", "PRODUCCIÓN #12", "El montaje de tu evento ha comenzado", "CLST (UTC-3)", "#7E22CE", "Etapa 3 de 5")
+                .doesNotContain("Ticket", "view-ticket", "href=", "Trace:", "org-duoc-demo-38057", "zona no informada", "PDF");
+        assertThat(parts.plain).contains("El montaje de tu evento ha comenzado", "acceso habitual")
+                .doesNotContain("http", "ee530d97", "org-duoc", "Ticket", "PDF");
         assertThat(mime.isMimeType("multipart/related")).isTrue();
         assertThat(mime.getHeader("X-EventoMax-Trace-Id", null)).isEqualTo("ee530d97-91dc-4bb1-ab5f-3acfb37a9e9a");
 
@@ -128,9 +128,9 @@ class SmtpEmailSenderTest {
                 .isEqualTo("EventoMax · Producción #145 cerrada");
 
         ExtractedParts parts = extractParts(mime.getContent());
-        assertThat(parts.html).contains("Producción #145", "Tu producción ha sido cerrada", "PDF adjunto")
-                .doesNotContain("href=", "firmable", "org-duoc-01", "trace-close-01");
-        assertThat(parts.plain).contains("PDF adjunto").doesNotContain("http");
+        assertThat(parts.html).contains("Producción #145", "Tu producción ha finalizado", "Acta de Cierre Empresarial", "Acta-Cierre-Produccion-145.pdf", "CLST (UTC-3)")
+                .doesNotContain("href=", "firmable", "org-duoc-01", "trace-close-01", "zona no informada");
+        assertThat(parts.plain).contains("PDF adjunto", "Acta-Cierre-Produccion-145.pdf").doesNotContain("http");
         assertThat(mime.isMimeType("multipart/mixed")).isTrue();
         assertThat(parts.pdf).isEqualTo(samplePdf);
         assertThat(mime.getHeader("X-EventoMax-Document-SHA256", null)).isEqualTo(ClosurePdf.sha256(samplePdf));
@@ -205,6 +205,57 @@ class SmtpEmailSenderTest {
         assertThatThrownBy(() -> smtpEmailSender.send(payload)).isInstanceOf(IllegalStateException.class)
                 .hasMessage("DURABLE_CLOSURE_REQUIRED");
         assertThat(mailSender.sentMessages).isEmpty();
+    }
+
+    @Test
+    void transportRecipientAllowlistBlocksUnauthorizedAndPermitsAuthorizedRecipient() {
+        ReflectionTestUtils.setField(smtpEmailSender, "allowedRecipients", "Authorized@Example.Invalid, second@example.invalid");
+
+        var unauthorized = new EmailProductionStatusPayload(15L, "org-1", "other@example.invalid",
+                "Encuentro Regional", "CONFIRMADO", "2026-12-22T09:00", "SurActivo");
+        assertThatThrownBy(() -> smtpEmailSender.send(unauthorized))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("RECIPIENT_NOT_ALLOWED_BY_POLICY");
+        assertThat(mailSender.sentMessages).isEmpty();
+        var auditCaptor = ArgumentCaptor.forClass(NotificationDeliveryAudit.class);
+        verify(auditRepository).save(auditCaptor.capture());
+        assertThat(auditCaptor.getValue().getStatus()).isEqualTo("BLOCKED_RECIPIENT_POLICY");
+        assertThat(auditCaptor.getValue().getRecipient()).doesNotContain("other@example.invalid");
+
+        var authorized = new EmailProductionStatusPayload(15L, "org-1", "authorized@example.invalid",
+                "Encuentro Regional", "CONFIRMADO", "2026-12-22T09:00", "SurActivo");
+        smtpEmailSender.send(authorized);
+        assertThat(mailSender.sentMessages).hasSize(1);
+    }
+
+    @Test
+    void closureSendRespectsTransportRecipientAllowlistBeforeSmtp() throws Exception {
+        ReflectionTestUtils.setField(smtpEmailSender, "allowedRecipients", "allowed@example.invalid");
+        UUID documentId = UUID.randomUUID();
+        var out = new java.io.ByteArrayOutputStream();
+        var document = new com.lowagie.text.Document();
+        com.lowagie.text.pdf.PdfWriter.getInstance(document, out);
+        document.open();
+        document.add(new com.lowagie.text.Paragraph("Synthetic"));
+        document.close();
+        byte[] samplePdf = ClosurePdf.identify(out.toByteArray(), 15L, documentId);
+
+        var blockedPayload = new EmailProductionStatusPayload(15L, "org-1", "blocked@example.invalid",
+                "Encuentro Regional", "CERRADO", "2026-12-22T09:00", "SurActivo");
+        assertThatThrownBy(() -> smtpEmailSender.sendClosure(
+                new MessageEnvelope<>("SendProductionStatusEmail", "evt-1", "2026-12-15T18:00:00Z",
+                        "trace-1", "corr-1", blockedPayload),
+                UUID.randomUUID(), documentId, samplePdf, ClosurePdf.sha256(samplePdf)))
+                .isInstanceOf(cl.duoc.eventomax.notify.closure.ClosurePreflightException.class)
+                .hasMessage("RECIPIENT_NOT_ALLOWED_BY_POLICY");
+        assertThat(mailSender.sentMessages).isEmpty();
+    }
+
+    @Test
+    void masksRecipientForPrivacySafeLogging() {
+        assertThat(SmtpEmailSender.maskRecipient("organizer@example.invalid")).isEqualTo("o***@example.invalid");
+        assertThat(SmtpEmailSender.maskRecipient("a@example.invalid")).isEqualTo("[redacted]");
+        assertThat(SmtpEmailSender.maskRecipient(null)).isEqualTo("[redacted]");
     }
 
     private void collectParts(Object content, ExtractedParts out) throws Exception {

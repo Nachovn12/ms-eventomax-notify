@@ -22,6 +22,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -114,8 +115,11 @@ class DlqAuditRabbitIT {
     @Autowired
     private ObjectMapper objectMapper;
 
-    @Autowired
+    @MockitoSpyBean
     private DlqAuditService dlqAuditService;
+
+    @Autowired
+    private DlqCommandListener dlqCommandListener;
 
     @Autowired
     private RabbitListenerEndpointRegistry registry;
@@ -187,6 +191,36 @@ class DlqAuditRabbitIT {
         assertEquals(1, queueMessageCount(RabbitMQConfig.Q_CMD_EMAIL_DLQ));
         assertEquals(1, queueMessageCount(RabbitMQConfig.Q_CMD_CREW_DLQ));
         assertEquals(1, queueMessageCount(RabbitMQConfig.Q_CMD_QUOTE_DLQ));
+
+        // 3. Fallo de auditoría en consumo controlado: conserva mensajes, detiene listener y luego recupera
+        var dlqContainer = registry.getListenerContainer(DlqCommandListener.LISTENER_ID);
+        assertNotNull(dlqContainer);
+
+        org.mockito.Mockito.doThrow(new RuntimeException("Simulated audit outage"))
+                .when(dlqAuditService).recordFromDlqMessage(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
+
+        dlqCommandListener.resetFailureCounter();
+        dlqContainer.start();
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertFalse(dlqContainer.isRunning(), "El listener debe detenerse de forma acotada tras alcanzar el máximo de fallos"));
+
+        // Los 3 mensajes originales siguen conservados en sus DLQs (no se descartaron ni hubo ciclo infinito)
+        assertEquals(1, queueMessageCount(RabbitMQConfig.Q_CMD_EMAIL_DLQ));
+        assertEquals(1, queueMessageCount(RabbitMQConfig.Q_CMD_CREW_DLQ));
+        assertEquals(1, queueMessageCount(RabbitMQConfig.Q_CMD_QUOTE_DLQ));
+
+        // Recuperación controlada tras restablecer el servicio de auditoría
+        org.mockito.Mockito.reset(dlqAuditService);
+        dlqCommandListener.resetFailureCounter();
+        dlqContainer.start();
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            assertEquals(0, queueMessageCount(RabbitMQConfig.Q_CMD_EMAIL_DLQ));
+            assertEquals(0, queueMessageCount(RabbitMQConfig.Q_CMD_CREW_DLQ));
+            assertEquals(0, queueMessageCount(RabbitMQConfig.Q_CMD_QUOTE_DLQ));
+        });
+        dlqContainer.stop();
     }
 
     private void sendEnvelope(String routingKey, MessageEnvelope<?> envelope) {

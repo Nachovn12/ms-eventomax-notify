@@ -1,4 +1,4 @@
-<a href="https://eventomax-production-portal-app.s3.us-east-1.amazonaws.com/index.html">
+<a href="https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/index.html">
   <img src="docs/assets/eventomax-notify-banner.svg" alt="EventoMax — Notificaciones y Actas PDF" width="100%" />
 </a>
 
@@ -11,14 +11,21 @@
 - **Generación de Actas de Cierre PDF (`QuoteCommandListener` · `q.cmd.quote`):** Consolida datos de producción, contacto enmascarado del organizador, disponibilidad referencial de equipamiento (`RestCatalogReservationClient`) y trazabilidad vía `ProductionClosureDocumentBuilder`, renderizando un PDF multipágina con **OpenPDF (`2.0.3`)** y persistencia configurable (`LocalFileSystemDocumentStorageService` o `S3DocumentStorageService`).
 - **Emisión de Tickets de Cuadrilla (`CrewCommandListener` · `q.cmd.crew`):** Registra órdenes técnicas (`crew_tickets`) cuando una producción avanza a ejecución.
 - **Notificaciones por Correo (`EmailCommandListener` · `q.cmd.email`):** Procesa envíos de transición de estado con reintentos acotados (`NotificationRetryConfig`), auditoría en `notification_delivery_audit` y dos proveedores explícitos: `smtp` (`SmtpEmailSender` con `JavaMailSender`) o `logging` (`LoggingEmailSender` para simulación controlada).
-- **Confiabilidad Manual ACK/NACK e Idempotencia:** Todos los listeners operan con `ackMode = "MANUAL"`. Los eventos ya registrados en `processed_events` (`DatabaseProcessedEventStore`) reciben `basicAck` sin duplicar PDFs ni correos; errores permanentes se rechazan sin reencolar hacia `cmd.dead.dlx` y las colas `*.dlq`.
+- **Confiabilidad Manual ACK/NACK e Idempotencia:** Los listeners de comandos operan con ACK/NACK manual. Los eventos ya registrados en `processed_events` (`DatabaseProcessedEventStore`) reciben `basicAck` sin duplicar PDFs ni correos; errores permanentes del procesamiento original se rechazan sin reencolar hacia `cmd.dead.dlx` y las colas `*.dlq`.
 
-## Accesos Relacionados (Demo AWS)
+## Novedades del Examen Final Transversal (EFT)
+
+- **Topología RabbitMQ separada:** RabbitQueueConfiguration, RabbitExchangeConfiguration y RabbitBindingConfiguration; nombres centralizados en RabbitMQConfig. Se conservan seis colas (tres de negocio y tres DLQ), tres exchanges y nueve bindings.
+- **Auditoría DLQ (IE8):** DlqAuditService registra metadatos acotados y sanitizados; DlqCommandListener confirma el mensaje después del registro. El historial de inspección es acotado en memoria, no un nuevo repositorio persistente.
+- **Preservación ante fallos:** ante fallo del registro, NACK con requeue=true, registro DLQ_AUDIT_FALLBACK y solicitud de detener el listener al alcanzar el umbral de dos fallos consecutivos. El consumo automático de DLQ queda deshabilitado por defecto; no activarlo sobre mensajes operacionales que deban conservarse.
+- **Demostración controlada:** comando inválido → NACK sin reencolar en el consumidor original → DLX/DLQ → inspección con reencolado → auditoría de un mensaje de prueba autorizado. No purgar colas productivas.
+
+## Accesos relacionados previstos (Demo AWS)
 
 | Recurso | Enlace HTTPS | Credenciales / Uso |
 | :--- | :--- | :--- |
-| **Portal Web EventoMax** | [Abrir Portal Web](https://eventomax-production-portal-app.s3.us-east-1.amazonaws.com/index.html) | Microsoft Entra ID (descarga de Acta PDF y Crew Ticket) |
-| **RabbitMQ Management** | [Abrir RabbitMQ UI](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/rabbitmq/) | `eventomax` / `eventomax` (inspección de `q.cmd.*` y `*.dlq`) |
+| **Portal Web EventoMax** | [Abrir Portal Web](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/index.html) | Microsoft Entra ID (descarga de Acta PDF y Crew Ticket) |
+| **RabbitMQ Management** | [Abrir RabbitMQ UI](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/rabbitmq/) | Cuenta autorizada por canal seguro; red privada o túnel |
 
 ## Endpoints Internos (`expose 8080`)
 
@@ -28,11 +35,12 @@
 | `GET` | `/api/notify/tickets/{productionId}` | `ms-eventomax-bff` (`GET /api/productions/{id}/crew-ticket`) | Consulta el Crew Ticket técnico emitido para la producción |
 | `GET` | `/actuator/health`, `/actuator/info` | Interno | Estado de salud AMQP y PostgreSQL |
 
-## Base de Datos (`V1__create_notify_tables.sql`)
+## Base de Datos y migraciones Flyway (V1–V2)
 
 - **`processed_events`:** Almacena `eventId` ya procesados para garantizar idempotencia *effectively-once*.
 - **`crew_tickets`:** Persiste asignaciones de cuadrilla generadas al pasar a ejecución.
 - **`notification_delivery_audit`:** Audita cada intento de notificación (`SMTP` o `SIMULATED_LOGGING`).
+- **`V2__durable_closure_delivery.sql`:** Coordinación durable de entrega de cierre; activación y migración en AWS pendientes de verificación.
 
 ## Stack Tecnológico
 
@@ -67,6 +75,8 @@
 flowchart TB
     RMQ[["RabbitMQ (cmd.direct)<br/>q.cmd.quote · q.cmd.crew · q.cmd.email"]] -->|"MANUAL ACK/NACK"| NOTIFY
     DLX[["cmd.dead.dlx<br/>*.dlq"]]
+    DLX -.->|"Consumo controlado; desactivado por defecto"| DLQA["DlqCommandListener · DlqAuditService"]
+    DLQA -.->|"Fallo: NACK requeue=true"| DLX
 
     subgraph NOTIFY["ms-eventomax-notify (:8080)"]
         direction LR
@@ -90,6 +100,7 @@ flowchart TB
 | `EVENTOMAX_NOTIFY_EMAIL_PROVIDER` | `smtp` o `logging` | Proveedor de correo saliente (`SmtpEmailSender` / `LoggingEmailSender`) |
 | `EVENTOMAX_NOTIFY_QUOTE_PROVIDER` | `enterprise` | Generador OpenPDF empresarial (`OpenPdfClosureDocumentGenerator`) |
 | `STORAGE_PROVIDER` / `STORAGE_LOCAL_BASE_DIR` | `local` (`/data/quotes`) o `s3` | Persistencia local en volumen o bucket S3 |
+| `NOTIFY_DLQ_AUDIT_AUTO_CONSUME` | `false` | Activa consumo de auditoría DLQ solo en entorno autorizado |
 | `SMTP_HOST` / `SMTP_PORT` | `mailpit` / `1025` (o relay SMTP) | Host y puerto del servidor SMTP |
 
 ```bash
@@ -132,3 +143,16 @@ Consultar [diseño y activación/rollback](docs/NOTIFY-2B-DESIGN.md) y
 # Docker local requerido. Incluye regresión y broker/base efímeros; nunca usar producción.
 ./mvnw -B -ntp '-Dtest=*Test,*Tests,EmailRetryRabbitIT' verify
 ```
+
+## Evidencias de validación EFT
+
+| Evidencia | Resultado |
+| :--- | :--- |
+| Integración | [PR #17](https://github.com/Nachovn12/ms-eventomax-notify/pull/17) |
+| CI de referencia | [GitHub Actions 49469816309](https://github.com/Nachovn12/ms-eventomax-notify/actions/runs/49469816309) |
+| Commit de código validado | [`e390d00`](https://github.com/Nachovn12/ms-eventomax-notify/commit/e390d007b1bc821d3268aefb87c8d0e752e2ef21) |
+| Pruebas y build | 286/286 pruebas aprobadas, Docker Build y reportes Surefire publicados. |
+
+**Estado:** código integrado y probado en CI; despliegue definitivo y validación integral AWS pendientes. Las URLs de demo son referencias del entorno previsto, no disponibilidad confirmada.
+
+[Runbook EFT de despliegue y rollback](https://github.com/Nachovn12/infra-eventomax/blob/7f8bb34ae5818439d9b4866bed1c334a799dd365/docs/RUNBOOK_COMPOSE_DESPLIEGUE.md) · [Infraestructura](https://github.com/Nachovn12/infra-eventomax)

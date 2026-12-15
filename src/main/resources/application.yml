@@ -78,6 +78,8 @@ eventomax:
       provider: ${EVENTOMAX_NOTIFY_EMAIL_PROVIDER:smtp}
     crew:
       provider: ${EVENTOMAX_NOTIFY_CREW_PROVIDER:database}
+    dlq-audit:
+      auto-consume: ${NOTIFY_DLQ_AUDIT_AUTO_CONSUME:false}
     retry:
       max-attempts: ${NOTIFY_RETRY_MAX_ATTEMPTS:3}
       initial-interval-ms: ${NOTIFY_RETRY_INITIAL_INTERVAL_MS:500}
